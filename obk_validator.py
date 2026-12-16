@@ -274,10 +274,47 @@ def _bim_line(elements, lang):
     return _t(lang, f"BIM: พบ {len(elements)} elements", f"BIM: {len(elements)} elements") + f" | {where}{status}"
 
 
-def format_report(results, lang='th', bim=None, bim_as_of=None):
+TYPE_SHORT = {'TYPE A': 'A', 'TYPE B': 'B', 'TYPE B OR C': 'B/C', 'TYPE C': 'C', 'N/A': 'N/A'}
+
+
+def short_result(r, lang='th'):
+    """One-cell validation result: ผ่าน / EXCEPTION (ALLF) / กฎ 2,3,4 ยาว Equipment."""
+    if r['TYPE'] == 'TYPE A':
+        return _t(lang, "ผ่าน", "OK")
+    reasons = r['reasons_en'] or ''
+    if reasons.startswith('EXCEPTION') or not reasons or reasons == 'VALID TYPE A':
+        return reasons or r['TYPE'] or '-'
+    rules, lengths = [], []
+    for reason in reasons.split('; '):
+        m = re.match(r'Rule (\d+):', reason)
+        if m:
+            rules.append(m.group(1))
+        elif reason.startswith('Length: '):
+            lengths.append(reason[len('Length: '):].split(' must')[0])
+    parts = []
+    if rules:
+        parts.append(_t(lang, "กฎ ", "Rule ") + ",".join(sorted(dict.fromkeys(rules), key=int)))
+    if lengths:
+        parts.append(_t(lang, "ยาว ", "length ") + ",".join(dict.fromkeys(lengths)))
+    return " ".join(parts) or (r['TYPE'] or '-')
+
+
+def format_table(results, lang='th', bim=None):
+    """Compact per-code table for several index codes: ASSET ID | TYPE | Result | BIM."""
+    unique = list({r['code']: r for r in results}.values())
+    rows = ["---- " + _t(lang, "ผลรายตัว", "Per index code") + " ----",
+            "ASSET ID | TYPE | Validation result | Found in BIM"]
+    for i, r in enumerate(unique, 1):
+        found = "-" if bim is None else ("Y" if bim.get(r['code'].upper()) else "N")
+        rows.append(f"{i}. {r['code']} | {TYPE_SHORT.get(r['TYPE'], r['TYPE'] or '-')} | {short_result(r, lang)} | {found}")
+    return rows
+
+
+def format_report(results, lang='th', bim=None, bim_as_of=None, compact=None):
     """Report for index codes typed in chat, in the agreed OBK format (no Markdown, no parentheses).
 
     bim: optional {index code: [BIM elements]} from bim_index.lookup, shown per code and as a summary.
+    compact: a short table instead of the per-code details (default: when there is more than one index code).
     """
     from collections import Counter
     total = len(results)
@@ -287,7 +324,11 @@ def format_report(results, lang='th', bim=None, bim_as_of=None):
 
     lines = [_t(lang, "ผล validation index codes", "Index codes validation result")]
     dup_lines = [_t(lang, f"  {c} ซ้ำ {seen[c]} ครั้ง", f"  {c} appears {seen[c]} times") for c in dup_codes]
-    type_c_codes = list(dict.fromkeys(r['code'] for r in results if r['TYPE'] == 'TYPE C'))
+    unique = list({r['code']: r for r in results}.values())
+    if compact is None:
+        compact = len(unique) > 1
+    # in the table the TYPE C codes are listed already
+    type_c_codes = [] if compact else list(dict.fromkeys(r['code'] for r in results if r['TYPE'] == 'TYPE C'))
     lines += summary_lines(total, len(dup_codes), dup_lines, 0, type_counts, type_c_codes, lang)
     if bim is not None:
         unique_codes = list(dict.fromkeys(r['code'].upper() for r in results))
@@ -297,8 +338,16 @@ def format_report(results, lang='th', bim=None, bim_as_of=None):
         lines += ["", bim_as_of or "BIM",
                   _t(lang, f"- พบใน BIM: {found:,} index codes {pct(found)}", f"- Found in BIM: {found:,} index codes {pct(found)}"),
                   _t(lang, f"- ไม่พบใน BIM: {n - found:,} index codes {pct(n - found)}", f"- Not in BIM: {n - found:,} index codes {pct(n - found)}")]
+    if compact:
+        lines += [""] + format_table(results, lang, bim)
+        if bim is None:
+            lines.append(_t(lang, "Found in BIM: - = ยังไม่มีข้อมูล BIM", "Found in BIM: - = no BIM data"))
+        lines += ["", _t(lang, "ส่ง index code ทีละตัวเพื่อดูรายละเอียดและข้อเสนอแนะ",
+                         "Send one index code at a time for details and suggestions."),
+                  _t(lang, "หมายเหตุ: ไม่ครอบคลุมกฎข้อ 9 Running Number ซ้ำ ซึ่งต้อง validate จากไฟล์ทั้งชุด",
+                     "Note: Rule 9 duplicate running numbers needs the whole file.")]
+        return "\n".join(lines).strip()
     lines += ["", _t(lang, "รายละเอียด", "Details")]
-    unique = list({r['code']: r for r in results}.values())
     for i, r in enumerate(unique, 1):
         lines.append(f"{i}. {r['code']}")
         lines.append(f"Validation result: {r['TYPE'] or '-'}")
