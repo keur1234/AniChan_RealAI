@@ -227,8 +227,37 @@ def local_send():
     text = str((request.get_json(silent=True) or {}).get("text", "")).strip()
     if not text:
         return {"replies": []}
+    if text.lower().split()[0] in UPDATE_COMMANDS:
+        return {"replies": [{"text": handle_update(text)}]}
     message = {"type": "text", "id": f"local-{next(_ids)}", "text": text}
     return {"replies": run_message(message, request.url_root.rstrip("/"))}
+
+
+UPDATE_COMMANDS = ("/update", "/อัปเดต", "/version")
+
+
+def handle_update(text):
+    """/version: which build this is and whether a newer one exists. /update: download it and restart."""
+    import updater
+    words = text.lower().split()
+    if words[0] == "/version" or "check" in words[1:]:
+        return updater.status_text()
+    if not FROZEN:
+        return "อัปเดตอัตโนมัติใช้ได้เฉพาะ Vicky.exe ค่ะ ถ้ารันด้วย Python ให้ใช้ git pull แทน"
+    port = int(request.host.rsplit(":", 1)[-1]) if ":" in request.host else 5050
+    threading.Thread(target=updater.update, args=(port, _notices.append), daemon=True).start()
+    return "กำลังเช็กและโหลดรุ่นใหม่จาก GitHub ค่ะ เสร็จแล้วโปรแกรมจะเปิดใหม่เอง (ไฟล์ .env, bundle, BIM DB และ results ไม่ถูกแตะ)"
+
+
+def check_for_update_later():
+    """At start-up: tell the user (console and chat) when a newer Vicky.exe is out."""
+    import updater
+    updater.cleanup_after_update()
+    release = updater.newer_available()
+    if release:
+        msg = f"มี Vicky รุ่นใหม่ build {release['build']} ({release['date']}) พิมพ์ /update เพื่ออัปเดตค่ะ"
+        print(msg)
+        _notices.append(msg)
 
 
 @server.route("/local/upload", methods=["POST"])
@@ -393,6 +422,7 @@ CHAT_PAGE = r"""<!doctype html>
     <button class="chip" data-send="/bim">/bim</button>
     <button class="chip" data-send="/docs">/docs</button>
     <button class="chip" data-send="/admin">/admin</button>
+    <button class="chip" data-send="/update">/update</button>
     <button class="chip" data-send="/reset">/reset</button>
   </div>
   <form class="composer" id="f">
@@ -529,13 +559,16 @@ t.addEventListener('paste', e => {
 });
 // Vicky-Admin: results of background jobs (BIM update, scripts...) appear when they finish
 // (only while the window is visible; results wait on the server until then)
+// After /update the program restarts: when it answers again, reload to get the new version's page
+let serverDown = false;
 setInterval(async () => {
-  if (document.hidden) return;
+  if (document.hidden && !serverDown) return;
   try {
     const r = await fetch('/local/notices').then(r => r.json());
+    if (serverDown) { location.reload(); return; }
     for (const n of r.notices) add('bot', render(n.text, {}));
-  } catch (e) {}
-}, 5000);
+  } catch (e) { serverDown = true; }
+}, serverDown ? 2000 : 5000);
 t.focus();
 </script>
 </body></html>
@@ -551,6 +584,8 @@ def main():
     print("ปิดหน้าต่างนี้ (หรือกด Ctrl+C) เพื่อปิด Vicky" if FROZEN else "Ctrl+C to stop")
     if not args.no_browser:
         threading.Timer(1.0, open_window, [url, args.browser]).start()
+    if FROZEN:
+        threading.Timer(5.0, check_for_update_later).start()
     server.run(host="127.0.0.1", port=args.port, threaded=True)
 
 

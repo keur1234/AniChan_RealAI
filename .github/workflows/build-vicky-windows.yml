@@ -1,5 +1,6 @@
 # Builds Vicky.exe (app_local.py, the local chat) for Windows, so it runs without Python.
-# Download: Actions tab > latest "Build Vicky for Windows" run > Artifacts > Vicky-windows
+# Download: the repository's Releases page (Vicky-windows.zip, no sign-in needed), or the run's Artifacts.
+# Builds of the main branches are published as release vicky-b<run number>; Vicky.exe's /update installs them.
 name: Build Vicky for Windows
 
 on:
@@ -16,6 +17,8 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: write          # publish the release
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +48,12 @@ jobs:
           Copy-Item admin_jobs.example.json dist/Vicky/
           Copy-Item packaging/README_TH.txt "dist/Vicky/อ่านก่อนใช้.txt"
 
+      - name: Build number (read by /version and /update)
+        shell: pwsh
+        run: |
+          @{ build = [int]$env:GITHUB_RUN_NUMBER; sha = $env:GITHUB_SHA.Substring(0, 7); date = (Get-Date -Format "yyyy-MM-dd") } |
+            ConvertTo-Json | Set-Content -Encoding utf8 dist/Vicky/_internal/build_info.json
+
       - name: Smoke test (starts and serves the chat page)
         shell: pwsh
         run: |
@@ -56,9 +65,33 @@ jobs:
           }
           $r = Invoke-RestMethod http://127.0.0.1:5099/local/send -Method Post -ContentType "application/json" -Body '{"text":"/refs"}'
           Write-Host ($r.replies | ConvertTo-Json -Depth 4)
+          $v = Invoke-RestMethod http://127.0.0.1:5099/local/send -Method Post -ContentType "application/json" -Body '{"text":"/version"}'
+          Write-Host ($v.replies | ConvertTo-Json -Depth 4)
           Stop-Process -Id $p.Id -Force
           Remove-Item dist/Vicky/chat_history.csv, dist/Vicky/obk_ref_cache.json -ErrorAction SilentlyContinue
+          Remove-Item dist/Vicky/_update -Recurse -ErrorAction SilentlyContinue
           if (-not $ok) { throw "Vicky.exe did not start" }
+          if (-not ($v.replies[0].text -match "build")) { throw "/version did not answer" }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/Vicky/* -DestinationPath Vicky-windows.zip
+
+      - name: Publish release (for /update)
+        if: github.ref_name == 'claude/youthful-edison-ouuvbv' || github.ref_name == 'main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          printf '%s\n' "${COMMIT_MSG:-Manual build}" > notes.txt
+          gh release create "vicky-b${GITHUB_RUN_NUMBER}" Vicky-windows.zip --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Vicky build ${GITHUB_RUN_NUMBER}" --notes-file notes.txt --latest
+          # keep the 5 newest builds
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^vicky-b' | tail -n +6 | while read -r tag; do
+                gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+              done
 
       - uses: actions/upload-artifact@v4
         with:
