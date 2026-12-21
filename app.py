@@ -37,6 +37,7 @@ import llm_openai  # noqa: E402
 import admin_jobs  # noqa: E402
 import rawfinal  # noqa: E402
 import bim_qa  # noqa: E402
+import vicky_base  # noqa: E402
 
 app = Flask(__name__)
 # Behind Cloud Run / a reverse proxy: trust X-Forwarded-Proto/Host so links are https
@@ -346,6 +347,7 @@ def ai_status():
     if not llm_openai.ready():
         lines.append("tokenme: ไม่ได้ใช้ (ไม่พบ TOKENME_API_KEY ใน .env)")
     lines.append(f"AI_PROVIDER={AI_PROVIDER}")
+    lines.append("Vicky Base: " + vicky_base.stats_text())
     return "\n".join(lines)
 
 
@@ -423,6 +425,7 @@ def run_tool(name, args, ctx):
     user_id = ctx.get("user_id", "")
     lang = user_langs.get(user_id, "th")
     log.info("Tool call %s %s", name, str(args)[:200])
+    ctx.setdefault("tools_used", []).append(name)
     try:
         if name in ("list_admin_jobs", "run_admin_job"):
             if user_id not in ADMIN_USER_IDS:
@@ -1068,6 +1071,14 @@ def handle_document_request(event, chat_id, user_id, text, mentioned, mention_us
             reply(admin_jobs.status_text())
         return True
 
+    if lowered.startswith("/clearcache"):
+        if user_id not in ADMIN_USER_IDS:
+            reply(tr(user_id, "คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลค่ะ", "Only administrators can use this command."))
+            return True
+        reply(tr(user_id, f"ล้างคำตอบที่จำไว้แล้ว {vicky_base.cache_clear()} รายการค่ะ",
+                 f"Cleared {vicky_base.cache_clear()} saved answers."))
+        return True
+
     if lowered.startswith(("/model", "/ai")):
         reply(ai_status())
         return True
@@ -1344,6 +1355,7 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
                 remember(chat_id, text, report)
             store_chat_history_to_csv(chat_id, user_id, text, report)
             send_reply(reply_token, chat_id, report)
+            vicky_base.count("codes")
             return
         text = f"{text}\n\n[ผล validation จากระบบ / system validation result]\n{report}"
     elif not check_command and bim_index.ready() and bim_qa.parse_question(text, master)[0]:
@@ -1353,6 +1365,7 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
             remember(chat_id, text, answer)
         store_chat_history_to_csv(chat_id, user_id, text, answer)
         send_reply(reply_token, chat_id, answer)
+        vicky_base.count("bim")
         return
     elif not check_command and master is not None and obk_validator.find_asset_types(text):
         # Asset Types (AC-AHUS-000AHU) -> is each one in the equipment reference? Answered from the table, no AI
@@ -1366,6 +1379,7 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
                 remember(chat_id, text, answer)
             store_chat_history_to_csv(chat_id, user_id, text, answer)
             send_reply(reply_token, chat_id, answer)
+            vicky_base.count("asset")
             return
         text = f"{text}\n\n[ผลค้น Asset Type ในตารางอ้างอิง / reference lookup]\n{answer}"
     elif bim_ready and not check_command:
@@ -1380,6 +1394,19 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
                 remember(chat_id, text, answer)
             store_chat_history_to_csv(chat_id, user_id, text, answer)
             send_reply(reply_token, chat_id, answer)
+            return
+    # Vicky Base: a ready answer from the local Q&A, or one the AI already gave to the same question
+    if not codes and not check_command:
+        local = vicky_base.faq_answer(text, lang)
+        kind = "faq"
+        if local is None:
+            local, kind = vicky_base.cache_get(text, lang), "cache"
+        if local:
+            with chat_locks[chat_id]:
+                remember(chat_id, text, local)
+            store_chat_history_to_csv(chat_id, user_id, text, local)
+            send_reply(reply_token, chat_id, local)
+            vicky_base.count(kind)
             return
     user_parts = [types.Part.from_text(text=text)]
     history_text = text
@@ -1432,6 +1459,11 @@ def ask_ani(event, chat_id, user_id, user_parts, history_text, mention_user_id=N
             ctx = {"chat_id": chat_id, "user_id": user_id, "base_url": event.get("_base_url", ""),
                    "quoted": event.get("message", {}).get("quotedMessageId")}
             reply, links = generate_response(chat_id, user_parts, history_text, user_id, ctx)
+            vicky_base.count("ai")
+            # General knowledge answers (no file, no tool, text only) can be reused for the same question
+            if not ctx.get("tools_used") and not links["files"] and not links["docs"] \
+                    and all(getattr(p, "text", None) for p in user_parts):
+                vicky_base.cache_put(history_text, user_langs.get(user_id, "th"), reply)
             if links["docs"]:
                 reply += tr(user_id, "\n\nลิงก์เอกสาร\n", "\n\nDocument links\n") + "\n".join(dict.fromkeys(links["docs"]))
             if links["files"]:

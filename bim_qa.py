@@ -140,10 +140,13 @@ def parse_question(text, md=None):
     known = known_values()
     tokens = re.findall(r"[A-Za-z0-9]+", text.upper())
     filters = {}
+    import vicky_base
+    words = vicky_base.synonym_hits(text)               # "กล้อง" -> CCTV, "คีย์การ์ด" -> ACCS ...
     for part in ("component", "main", "sub", "equipment"):
         hits = [t for t in tokens if t in known[part]]
         if part == "main":                                 # 2-letter codes: only when written as a word on its own
             hits = [t for t in hits if re.search(rf"(?<![A-Za-z0-9]){t}(?![A-Za-z0-9])", text)]
+        hits += [c for c in words.get(part, []) if c in known[part]]
         if hits:
             filters[part] = list(dict.fromkeys(hits))
     m = re.search(r"(?:ชั้น|floor|level)\s*([A-Za-z0-9]{1,3})", text, re.IGNORECASE)
