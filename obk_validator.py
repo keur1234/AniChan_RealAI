@@ -54,6 +54,8 @@ def master_from_dict(b):
         md['equipment_type'].add(k); approved.add(k)
     md['approved'] = approved
     md['code_to_name'] = dict(zip(b['sub_keywords'], b['sub_names']))
+    md['main_names'] = dict(b.get('main_names') or {})          # optional: newer bundles only
+    md['equipment_names'] = dict(b.get('equipment_names') or {})
     md['keywords'] = list(b['sub_keywords'])
     # Pre-sorted lists for "did you mean" suggestions
     md['_locations'] = sorted(x for x in md['bim_id'] if x.count('-') == 2)

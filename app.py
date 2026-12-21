@@ -36,6 +36,7 @@ import fas_rules  # noqa: E402
 import llm_openai  # noqa: E402
 import admin_jobs  # noqa: E402
 import rawfinal  # noqa: E402
+import bim_qa  # noqa: E402
 
 app = Flask(__name__)
 # Behind Cloud Run / a reverse proxy: trust X-Forwarded-Proto/Host so links are https
@@ -144,6 +145,8 @@ SYSTEM_PROMPT = """หนูชื่อ "Vicky" เป็นผู้ช่ว�
   ผลจากเครื่องมือบอกเวลาข้อมูล BIM ให้แจ้งผู้ใช้ด้วย
 - พิมพ์ index codes หรือบางส่วนของ index code (เช่น CUP-002-0027) ระบบจะค้นใน BIM DB ให้ทันที find_in_bim รับบางส่วนได้
 - คำสั่งลัด: /bim ตามด้วย index codes หรือส่งไฟล์แล้วพิมพ์ /bim, /bimstatus ดูสถานะข้อมูล BIM
+- คำถามว่าใน BIM มีอุปกรณ์อะไร/กี่ตัว (ตึกไหน ชั้นไหน ระบบไหน) ใช้ bim_query ตอบ ตัวเลขยึด BIM เป็นหลัก ชื่อระบบ/อุปกรณ์ใช้ name ที่ได้มา ห้ามเดาตัวเลขเอง
+  /bimqa ได้ไฟล์ Excel คำถาม-คำตอบจาก BIM ทุกตึก x ทุกระบบ
 - ถ้าถูกถามว่าใช้ AI หรือโมเดลอะไร ให้ตอบว่าพิมพ์ /model เพื่อดู (หนูไม่รู้ชื่อโมเดลที่กำลังตอบอยู่เอง)
 - คำสั่งลัด: /check ตามด้วย index codes หรือส่งไฟล์แล้วพิมพ์ /check เพื่อ validate, /summary เพื่อสร้างตารางสรุปจากไฟล์ที่ส่งมา,
   /docs เพื่อดูรายชื่อเอกสารของทีม
@@ -462,6 +465,14 @@ def run_tool(name, args, ctx):
                 return {"error": bim_not_ready_text(user_id)}
             bim_index.maybe_sync()
             return {"report": bim_index.answer_lookup(codes, lang)}
+
+        if name == "bim_query":
+            if not bim_index.ready():
+                return {"error": "no BIM data yet"}
+            filters = {k: args.get(k) for k in ("component", "floor", "space", "main", "sub", "equipment") if args.get(k)}
+            result = bim_qa.query(group_by=args.get("group_by"), md=obk_validator.get_master(), **filters)
+            result["rows"] = result.get("rows", [])[:60]
+            return result
 
         if name == "check_asset_types":
             master = obk_validator.get_master()
@@ -1029,6 +1040,17 @@ def handle_document_request(event, chat_id, user_id, text, mentioned, mention_us
     reply = lambda t: send_reply(event["replyToken"], chat_id, t, mention_user_id=mention_user_id)
     lowered = text.lower()
 
+    if lowered.startswith("/bimqa"):
+        if not bim_index.ready():
+            reply(bim_not_ready_text(user_id))
+            return True
+        token, out_dir = obk_files.new_job()
+        path = bim_qa.build_qa_workbook(os.path.join(out_dir, "BIM_QA.xlsx"), obk_validator.get_master())
+        reply(tr(user_id, f"ไฟล์ Q&A จาก BIM (ข้อมูล ณ {bim_index.last_sync()}): ทุกตึก x ทุกระบบ / อุปกรณ์ / ชั้น",
+                 f"BIM Q&A (data as of {bim_index.last_sync()}): every component x system / equipment / floor")
+              + download_links(user_id, event.get("_base_url", ""), token, [path]))
+        return True
+
     if lowered.startswith("/rawfinal"):
         handle_rawfinal(event, chat_id, user_id, mention_user_id)
         return True
@@ -1324,6 +1346,14 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
             send_reply(reply_token, chat_id, report)
             return
         text = f"{text}\n\n[ผล validation จากระบบ / system validation result]\n{report}"
+    elif not check_command and bim_index.ready() and bim_qa.parse_question(text, master)[0]:
+        # "ตึก CUP ใน BIM มีอุปกรณ์ ACCS กี่ตัว" -> counted from BIM, names from the reference bundle; no AI
+        answer = bim_qa.answer(text, lang, master)
+        with chat_locks[chat_id]:
+            remember(chat_id, text, answer)
+        store_chat_history_to_csv(chat_id, user_id, text, answer)
+        send_reply(reply_token, chat_id, answer)
+        return
     elif not check_command and master is not None and obk_validator.find_asset_types(text):
         # Asset Types (AC-AHUS-000AHU) -> is each one in the equipment reference? Answered from the table, no AI
         asset_types = obk_validator.find_asset_types(text)

@@ -150,6 +150,18 @@ FUNCTION_DECLARATIONS = [
           "Check every index code in the latest Excel/CSV sent in this chat (or a team document) against BIM: "
           "found / not found / in BIM but not in the file, with an Excel result file.",
           {"document_name": {"type": "string", "description": "Team document to use instead of the chat file (optional)"}}),
+    _decl("bim_query",
+          "Count what is in BIM (the source of truth for numbers): unique index codes and model elements, filtered by "
+          "component (building, e.g. CUP), floor (3 chars, e.g. 006, 00G, 0B1), space, main (main system, e.g. CM), "
+          "sub (sub system, e.g. ACCS, CCTV, FIRE) and equipment (e.g. CAMERA), optionally grouped by one of them. "
+          "Use for questions like 'how many ACCS devices does CUP have in BIM', 'which floors have cameras'.",
+          {"component": {"type": "array", "items": {"type": "string"}},
+           "floor": {"type": "array", "items": {"type": "string"}},
+           "space": {"type": "array", "items": {"type": "string"}},
+           "main": {"type": "array", "items": {"type": "string"}},
+           "sub": {"type": "array", "items": {"type": "string"}},
+           "equipment": {"type": "array", "items": {"type": "string"}},
+           "group_by": {"type": "string", "enum": ["component", "floor", "space", "main", "sub", "equipment"]}}),
     _decl("check_asset_types",
           "Check whether Asset Types (Main-Sub-Equipment, e.g. AC-AHUS-000AHU) are in the equipment reference table "
           "used for rule 8. Use when the user asks if equipment/asset types are in the ref.",

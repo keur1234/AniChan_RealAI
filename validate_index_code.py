@@ -76,7 +76,17 @@ def mapping_part(mapping_path):
     code_to_name = {}
     for c, n in zip(clean['SUB SYSTEM CODE'].astype(str), clean['SUB SYSTEM NAME'].astype(str)):
         code_to_name.setdefault(c, n)          # เก็บลำดับตามไฟล์ (find_code ใช้ตัวแรกที่เจอ)
+    def names(code_col, name_words):
+        """{code: name} from the first column whose header has all of name_words (e.g. SYSTEM NAME), if any."""
+        col = next((c for c in m.columns if all(w in str(c).upper() for w in name_words)
+                    and 'SUB' not in str(c).upper()), None)
+        if col is None or code_col not in m.columns:
+            return {}
+        pairs = m[[code_col, col]].dropna().astype(str)
+        return dict(zip(pairs[code_col].str.strip(), pairs[col].str.strip()))
     return {
+        'main_names': names('SYSTEM CODE', ('SYSTEM', 'NAME')),
+        'equipment_names': names('Equipment Code', ('EQUIPMENT', 'NAME')),
         'equipment_type': _sorted_set(m['Equipment Type']),
         'equipment_code': _sorted_set(m['Equipment Code']),
         'main_system': _sorted_set(m['SYSTEM CODE']),
