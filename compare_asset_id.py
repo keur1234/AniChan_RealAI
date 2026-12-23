@@ -18,6 +18,7 @@ import datetime
 import sys
 import os
 import re
+from copy import copy
 
 VR_COL = "validation_result"   # ชื่อคอลัมน์ผลตรวจจากไฟล์ input (match แบบไม่สนตัวพิมพ์)
 
@@ -44,23 +45,43 @@ def thin_border():
     return Border(left=s, right=s, top=s, bottom=s)
 
 
+# แคชสไตล์: สร้าง Font/Fill/Border ใหม่ทุกช่องทำให้ openpyxl ช้ามาก (หลายหมื่นแถวใช้หลายนาที)
+# เลยจำสไตล์ที่ใส่เสร็จแล้วต่อชุดค่า แล้วก็อปไปใส่ช่องถัดไปตรงๆ — หน้าตาไฟล์เหมือนเดิมทุกอย่าง
+_STYLE_CACHE = {}
+
+
+def _apply_style(cell, key, build):
+    cached = _STYLE_CACHE.get(key)
+    if cached is not None and cell.parent.parent is cached[0]:
+        cell._style = copy(cached[1])
+        return
+    build(cell)
+    _STYLE_CACHE[key] = (cell.parent.parent, copy(cell._style))
+
+
 def hdr_cell(ws, row, col, val, bg):
     cell = ws.cell(row, col)
     cell.value = val
-    cell.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
-    cell.fill = PatternFill("solid", start_color=bg)
-    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    cell.border = thin_border()
+
+    def build(c):
+        c.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
+        c.fill = PatternFill("solid", start_color=bg)
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = thin_border()
+    _apply_style(cell, ("hdr", bg), build)
 
 
 def data_cell(ws, row, col, val, bg=None, align="left", bold=False, color=None):
     cell = ws.cell(row, col)
     cell.value = val
-    cell.font = Font(name="Arial", size=10, bold=bold, color=color)
-    if bg:
-        cell.fill = PatternFill("solid", start_color=bg)
-    cell.alignment = Alignment(horizontal=align, vertical="center")
-    cell.border = thin_border()
+
+    def build(c):
+        c.font = Font(name="Arial", size=10, bold=bold, color=color)
+        if bg:
+            c.fill = PatternFill("solid", start_color=bg)
+        c.alignment = Alignment(horizontal=align, vertical="center")
+        c.border = thin_border()
+    _apply_style(cell, ("data", bg, align, bold, color), build)
 
 
 def _style_tail(ws, row, col, bg=None):

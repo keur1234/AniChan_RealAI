@@ -970,9 +970,23 @@ def handle_file(event, chat_id, user_id, base_url, message=None, mention_user_id
     def send_reply(token, to, text, extra=()):
         _send_reply(token, to, text, extra, mention_user_id=mention_user_id)
 
-    validated = validate_line_file(event, chat_id, user_id, message, send_reply)
+    try:
+        validated = validate_line_file(event, chat_id, user_id, message, send_reply)
+    except Exception:
+        log.exception("Validation failed")
+        send_reply(event["replyToken"], chat_id, system_error_text(user_id))
+        return
     if not validated:
         return
+    try:
+        _finish_check(event, chat_id, user_id, base_url, message, validated, send_reply)
+    except Exception:
+        log.exception("/check reply failed")
+        send_reply(event["replyToken"], chat_id, system_error_text(user_id))
+
+
+def _finish_check(event, chat_id, user_id, base_url, message, validated, send_reply):
+    """Summary + BIM section + download links for a validated /check file, then the reply."""
     file_name, result, token = validated
     summary = obk_files.format_check_summary(result, file_name, user_langs.get(user_id, "th"), sender_name(message))
     extra = []
