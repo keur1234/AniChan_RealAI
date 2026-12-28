@@ -225,6 +225,15 @@ def check_code(code, md):
         if close:
             result['hints'].append((f"Location ที่ใกล้เคียงใน Reference Table: {', '.join(close)}",
                                     f"Closest Locations in the Reference Table: {', '.join(close)}"))
+    if t in ('TYPE C', 'TYPE B OR C'):
+        from vicky_knowledge import fix_suggestion      # lazy: vicky_knowledge imports this module
+        fixed = fix_suggestion(code, md)
+        if fixed:
+            fixed, sure = fixed
+            result['hints'].append(
+                (f"แนะนำให้แก้เป็น {fixed} (ได้ TYPE A)", f"Suggested fix: {fixed} (gets TYPE A)") if sure else
+                (f"ตัวที่ใกล้เคียงที่สุดที่ผ่าน: {fixed} (ได้ TYPE A แต่เดาจากความใกล้เคียง ตรวจสอบก่อนใช้)",
+                 f"Closest code that passes: {fixed} (TYPE A, a guess by similarity; check before using)"))
     return result
 
 
@@ -344,6 +353,16 @@ def format_report(results, lang='th', bim=None, bim_as_of=None, compact=None):
         lines += [""] + format_table(results, lang, bim)
         if bim is None:
             lines.append(_t(lang, "Found in BIM: - = ยังไม่มีข้อมูล BIM", "Found in BIM: - = no BIM data"))
+        fixes = []
+        for i, r in enumerate(unique, 1):
+            for th, en in r['hints']:
+                if th.startswith(("แนะนำให้แก้เป็น", "ตัวที่ใกล้เคียงที่สุด", "หากแก้เป็นตัวพิมพ์ใหญ่")):
+                    fixes.append(f"{i}. {th if lang == 'th' else en}")
+                    break
+        if fixes:
+            lines += ["", _t(lang, "แนะนำให้แก้:", "Suggested fixes:")] + fixes[:20]
+            if len(fixes) > 20:
+                lines.append(_t(lang, f"... และอีก {len(fixes) - 20} ตัว", f"... and {len(fixes) - 20} more"))
         lines += ["", _t(lang, "ส่ง index code ทีละตัวเพื่อดูรายละเอียดและข้อเสนอแนะ",
                          "Send one index code at a time for details and suggestions."),
                   _t(lang, "หมายเหตุ: ไม่ครอบคลุมกฎข้อ 9 Running Number ซ้ำ ซึ่งต้อง validate จากไฟล์ทั้งชุด",

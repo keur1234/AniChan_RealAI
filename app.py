@@ -38,6 +38,7 @@ import admin_jobs  # noqa: E402
 import rawfinal  # noqa: E402
 import bim_qa  # noqa: E402
 import vicky_base  # noqa: E402
+import vicky_knowledge  # noqa: E402
 
 app = Flask(__name__)
 # Behind Cloud Run / a reverse proxy: trust X-Forwarded-Proto/Host so links are https
@@ -1085,6 +1086,24 @@ def handle_document_request(event, chat_id, user_id, text, mentioned, mention_us
             reply(admin_jobs.status_text())
         return True
 
+    if lowered.startswith(("/teach", "/สอน", "/forget", "/ลืม", "/keep", "/learn")):
+        if user_id not in ADMIN_USER_IDS:
+            reply(tr(user_id, "คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลค่ะ", "Only administrators can use this command."))
+            return True
+        if lowered.startswith(("/teach", "/สอน")):
+            reply(vicky_base.teach(text))
+        elif lowered.startswith(("/forget", "/ลืม")):
+            reply(vicky_base.forget(text))
+        elif lowered.startswith("/keep"):
+            reply(vicky_base.keep(text))
+        else:
+            reply(vicky_base.learn_text())
+        return True
+
+    if lowered.startswith("/faq"):
+        reply(vicky_base.faq_list())
+        return True
+
     if lowered.startswith("/clearcache"):
         if user_id not in ADMIN_USER_IDS:
             reply(tr(user_id, "คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลค่ะ", "Only administrators can use this command."))
@@ -1355,6 +1374,19 @@ def handle_text(event, chat_id, user_id, text, mention_user_id=None):
         return
     lang = user_langs.get(user_id, "th")
     bim_ready = bim_index.ready()
+    if not codes and not check_command:
+        # Vicky Base first: greetings, and what the reference tables / BIM know about a code or a thing
+        local, kind = vicky_base.small_talk(text), "talk"
+        if local is None and master is not None:
+            local, kind = (vicky_knowledge.explain_codes(text, master, lang)
+                           or vicky_knowledge.find_codes_by_name(text, master, lang)), "explain"
+        if local:
+            with chat_locks[chat_id]:
+                remember(chat_id, text, local)
+            store_chat_history_to_csv(chat_id, user_id, text, local)
+            send_reply(reply_token, chat_id, local)
+            vicky_base.count(kind)
+            return
     if codes:
         # Validation and BIM answered straight from our own data (reference tables + BIM DB), no Gemini
         bim = bim_index.lookup(codes) if bim_ready else None
@@ -1468,12 +1500,15 @@ def ask_ani(event, chat_id, user_id, user_parts, history_text, mention_user_id=N
     if event.get("source", {}).get("type") == "user":
         show_loading(user_id)
 
+    failed = True                        # the AI didn't answer: also list what Vicky answers herself
     with chat_locks[chat_id]:
         try:
             ctx = {"chat_id": chat_id, "user_id": user_id, "base_url": event.get("_base_url", ""),
                    "quoted": event.get("message", {}).get("quotedMessageId")}
             reply, links = generate_response(chat_id, user_parts, history_text, user_id, ctx)
             vicky_base.count("ai")
+            if all(getattr(p, "text", None) for p in user_parts):
+                vicky_base.log_ai_question(history_text, user_langs.get(user_id, "th"), reply)
             # General knowledge answers (no file, no tool, text only) can be reused for the same question
             if not ctx.get("tools_used") and not links["files"] and not links["docs"] \
                     and all(getattr(p, "text", None) for p in user_parts):
@@ -1498,7 +1533,10 @@ def ask_ani(event, chat_id, user_id, user_parts, history_text, mention_user_id=N
                         "Sorry, I've reached my usage quota. Please try again later.")
                      if type(e).__name__ == "RateLimitError" else system_error_text(user_id))
         else:
+            failed = False
             store_chat_history_to_csv(chat_id, user_id, history_text, reply)
+    if failed and user_langs.get(user_id, "th") == "th" and all(getattr(p, "text", None) for p in user_parts):
+        reply += "\n\n" + vicky_base.suggest_topics(history_text)
 
     send_reply(event["replyToken"], chat_id, reply, mention_user_id=mention_user_id)
 

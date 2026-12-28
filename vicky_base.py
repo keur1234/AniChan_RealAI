@@ -6,7 +6,13 @@
        [{"keys": ["ห้องประชุม", "meeting room"], "answer": "..."}]
 3. A cache of AI answers to general questions that used no data or tools (cache_get / cache_put).
 4. Counters of who answered (stats_text, for /model).
+5. Small talk (สวัสดี / ขอบคุณ) answered locally, no AI.
+6. Code knowledge from the reference bundle + BIM: "CCTV คืออะไร" (explain_codes),
+   "กล้องใช้รหัสอะไร" (find_codes_by_name).
+7. Learning: questions that still needed the AI are logged (/learn), an AI answer can be kept for good (/keep N),
+   and admins teach answers directly (/teach คำถาม = คำตอบ, /forget คำถาม, /faq).
 """
+import difflib
 import json
 import logging
 import os
@@ -93,7 +99,9 @@ BUILT_IN_FAQ = [
                "- /bim ตามด้วย index codes: ค้นใน BIM | /bimstatus: สถานะข้อมูล BIM\n"
                "- ถาม \"ตึก CUP มี ACCS กี่ตัว\": นับจาก BIM | /bimqa: ไฟล์ Q&A จาก BIM\n"
                "- /docs: เอกสารของทีม | /refs: สถานะตารางอ้างอิง | /model: AI ที่ใช้อยู่\n"
-               "- ผู้ดูแล: /admin, /run, /refresh, /bimsync | Vicky.exe: /update, /version"},
+               "- ถาม \"CCTV คืออะไร\" หรือ \"กล้องใช้รหัสอะไร\": ตอบจากตารางอ้างอิง + BIM\n"
+               "- ผู้ดูแล: /admin, /run, /refresh, /bimsync | Vicky.exe: /update, /version\n"
+               "- สอนหนู (ผู้ดูแล): /teach คำถาม = คำตอบ, /forget, /learn, /keep | ดูที่สอนไว้: /faq"},
     {"keys": ["ตรวจไฟล์ยังไง", "check ไฟล์ยังไง", "ตรวจ index code ยังไง", "validate ยังไง", "ตรวจยังไง"],
      "answer": "ส่งไฟล์ Excel/CSV ที่มีคอลัมน์ index code (เช่น Asset ID, Name, Honeywell Point Name, NEW INDEX CODE) "
                "แล้วพิมพ์ /check ค่ะ หรือพิมพ์ /check ตามด้วย index codes ได้เลย ถ้าส่งหลายตัวจะตอบเป็นตารางสั้นๆ"},
@@ -139,12 +147,26 @@ BUILT_IN_FAQ = [
 ]
 
 QUESTION_HINTS = ("?", "ยังไง", "อย่างไร", "คืออะไร", "คือ", "อะไร", "ไหม", "มั้ย", "ได้บ้าง", "ทำไม", "how", "what",
-                  "why", "help", "วิธี", "แนะนำตัว", "ใคร")
+                  "why", "help", "วิธี", "แนะนำตัว", "ใคร", "ไหน", "เมื่อไร", "เมื่อไหร่", "ตอนไหน", "กี่", "เท่าไร",
+                  "เท่าไหร่", "หรือเปล่า", "รึเปล่า", "ป่าว", "where", "when", "which", "who")
 _RULE_RE = re.compile(r"(?:กฎ|กฏ|rule)\s*(?:ข้อ\s*)?(\d{1,2})(?!\d)", re.IGNORECASE)
+
+
+PARTICLES = ("ครับผม", "ครับ", "คับ", "ค่ะ", "คะ", "ค๊ะ", "จ้า", "จ้ะ", "จ๊ะ", "ฮะ", "นะ", "หน่อย", "ด้วย", "น้องวิคกี้",
+             "วิคกี้", "น้อง vicky", "vicky", "please", "pls")
 
 
 def _norm(text):
     t = text.lower().replace("กฏ", "กฎ").replace("อัพเดท", "อัปเดต").replace("อัพเดต", "อัปเดต").replace("อัปเดท", "อัปเดต")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _core(text):
+    """_norm without polite particles and punctuation: the part that says what is asked."""
+    t = _norm(text)
+    for p in PARTICLES:
+        t = t.replace(p, " ")
+    t = re.sub(r"[!?.,~^@]+|5{3,}", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -159,6 +181,97 @@ def _faq_entries():
     return entries + BUILT_IN_FAQ                 # your own entries win
 
 
+def _read_user_faq():
+    if not os.path.isfile(FAQ_FILE):
+        return []
+    with open(FAQ_FILE, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def _write_user_faq(entries):
+    tmp = FAQ_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, FAQ_FILE)
+
+
+def teach(text):
+    """'/teach คำถาม1 | คำถาม2 = คำตอบ' -> saved in vicky_faq.json. Returns the reply."""
+    body = re.sub(r"^/(teach|สอน)\s*", "", text.strip(), flags=re.IGNORECASE)
+    if "=" not in body:
+        return ("วิธีสอนหนู: /teach คำถาม = คำตอบ\nหลายคำถามคั่นด้วย | เช่น\n"
+                "/teach ห้องประชุม | meeting room = ห้องประชุมใหญ่อยู่ชั้น 5 ค่ะ")
+    keys, answer = body.split("=", 1)
+    keys = [k.strip() for k in keys.split("|") if _core(k)]
+    answer = answer.strip()
+    if not keys or not answer:
+        return "ต้องมีทั้งคำถามและคำตอบค่ะ: /teach คำถาม = คำตอบ"
+    with _cache_lock:
+        try:
+            entries = _read_user_faq()
+        except (OSError, ValueError) as e:
+            return f"อ่าน vicky_faq.json ไม่ได้ค่ะ ({e}) แก้ไฟล์ก่อนแล้วลองใหม่"
+        wanted = {_core(k) for k in keys}
+        entries = [e for e in entries if not wanted & {_core(k) for k in e.get("keys", [])}]
+        entries.insert(0, {"keys": keys, "answer": answer})
+        _write_user_faq(entries)
+    return f"จำแล้วค่ะ ถามว่า \"{keys[0]}\" หนูจะตอบเองโดยไม่ใช้ AI (ทั้งหมด {len(entries)} เรื่องที่สอนไว้)"
+
+
+def forget(text):
+    """'/forget คำถาม' -> removes what was taught for that question (and the remembered AI answer)."""
+    key = _core(re.sub(r"^/(forget|ลืม)\s*", "", text.strip(), flags=re.IGNORECASE))
+    if not key:
+        return "พิมพ์ /forget ตามด้วยคำถามที่จะให้ลืมค่ะ"
+    with _cache_lock:
+        try:
+            entries = _read_user_faq()
+        except (OSError, ValueError):
+            entries = []
+        kept = [e for e in entries if key not in {_core(k) for k in e.get("keys", [])}]
+        if len(kept) != len(entries):
+            _write_user_faq(kept)
+        try:
+            con = _cache_con()
+            gone = con.execute("DELETE FROM answers WHERE core=?", (key,)).rowcount
+            con.commit()
+            con.close()
+        except sqlite3.Error:
+            gone = 0
+    n = len(entries) - len(kept) + gone
+    return f"ลืมแล้ว {n} รายการค่ะ" if n else "หนูไม่ได้จำคำถามนี้ไว้ค่ะ (ดูรายการด้วย /faq)"
+
+
+def faq_list():
+    try:
+        entries = _read_user_faq()
+    except (OSError, ValueError) as e:
+        return f"อ่าน vicky_faq.json ไม่ได้ค่ะ ({e})"
+    lines = [f"เรื่องที่สอนไว้ {len(entries)} เรื่อง + ในตัว {len(BUILT_IN_FAQ)} เรื่อง"]
+    lines += [f"{i}. {' | '.join(e['keys'])}" for i, e in enumerate(entries[:30], 1)]
+    lines.append("สอนเพิ่ม: /teach คำถาม = คำตอบ | ลบ: /forget คำถาม | คำถามที่ยังต้องใช้ AI: /learn")
+    return "\n".join(lines)
+
+
+def _best_matches(text, n=3):
+    """FAQ entries closest to the text by spelling: [(score, entry)]."""
+    t = _core(text)
+    scored = []
+    for entry in _faq_entries():
+        score = max(difflib.SequenceMatcher(None, t, _core(k)).ratio() for k in entry["keys"])
+        scored.append((score, entry))
+    return sorted(scored, key=lambda x: -x[0])[:n]
+
+
+def suggest_topics(text):
+    """When nothing answers (AI off or over quota): the closest things Vicky can answer herself."""
+    near = [e["keys"][0] for score, e in _best_matches(text, 4) if score >= 0.35]
+    lines = ["เรื่องที่หนูตอบได้เองโดยไม่ใช้ AI:"] if near else []
+    lines += [f"- {k}" for k in near]
+    lines.append("หรือพิมพ์ \"ทำอะไรได้บ้าง\" ดูคำสั่งทั้งหมด /check ตรวจโค้ด หรือถาม \"ตึก CUP มี CCTV กี่ตัว\" ค่ะ")
+    return "\n".join(lines)
+
+
 def faq_answer(text, lang="th"):
     """A ready answer for a short question, or None. Thai answers only (English questions go to the AI)."""
     if lang != "th" or len(text) > FAQ_MAX_CHARS:
@@ -170,12 +283,43 @@ def faq_answer(text, lang="th"):
     if rules and all(r in RULES for r in rules):
         return "\n".join(f"กฎ {r}: {RULES[r]}" for r in rules)
     best, best_len = None, 0
+    core = _core(text)
     for entry in _faq_entries():
         for key in entry["keys"]:
             k = _norm(key)
-            if k and k in t and len(k) > best_len:
+            if k and (k in t or _core(key) == core) and len(k) > best_len:
                 best, best_len = entry["answer"], len(k)
+    if best is None and len(core) >= 6:              # a small typo: "ทำอะไรได้บ้งา", "วิธีใช่"
+        score, entry = (_best_matches(text, 1) or [(0, None)])[0]
+        if score >= 0.86:
+            best = entry["answer"]
     return best
+
+
+# ---------------------------------------------------------------- 5. small talk
+SMALL_TALK = [
+    (("สวัสดี", "หวัดดี", "ดีจ้า", "hello", "hi", "hey", "morning", "อรุณสวัสดิ์"),
+     "สวัสดีค่ะ หนู Vicky ผู้ช่วยของ NXY ค่ะ ส่งไฟล์มาให้ /check หรือถามเรื่อง index code / BIM ได้เลย "
+     "(พิมพ์ \"ทำอะไรได้บ้าง\" ดูคำสั่งทั้งหมด)"),
+    (("ขอบคุณ", "ขอบใจ", "thank", "thx", "แต๊ง", "ขอบคุน"), "ยินดีค่ะ มีอะไรให้ช่วยอีกบอกหนูได้เลยนะคะ"),
+    (("เก่งมาก", "เก่ง", "เยี่ยม", "สุดยอด", "good job", "great", "เจ๋ง"), "ขอบคุณค่ะ ดีใจที่ช่วยได้ค่ะ"),
+    (("ฝันดี", "บาย", "ไปก่อน", "bye", "good night", "ราตรีสวัสดิ์"), "ค่ะ แล้วเจอกันนะคะ"),
+    (("โอเค", "ok", "okay", "ได้เลย", "รับทราบ", "เข้าใจแล้ว", "ครับ", "ค่ะ", "จ้า"), "ค่ะ"),
+    (("อยู่ไหม", "อยู่มั้ย", "ตื่นยัง", "ยังอยู่ไหม", "are you there"), "อยู่ค่ะ มีอะไรให้หนูช่วยคะ"),
+]
+
+
+def small_talk(text):
+    """A greeting / thanks on its own (short, nothing else asked) -> a ready reply."""
+    raw = _norm(text)
+    if len(raw) > 30 or re.search(r"\d|-", raw):
+        return None
+    core = _core(text) or raw
+    for words, answer in SMALL_TALK:
+        for w in words:
+            if core == w or (len(w) >= 3 and core.startswith(w) and len(core) <= len(w) + 8):
+                return answer
+    return None
 
 
 # ---------------------------------------------------------------- 3. cache of AI answers
@@ -193,6 +337,11 @@ def cacheable(text):
 def _cache_con():
     con = sqlite3.connect(CACHE_DB, timeout=10)
     con.execute("CREATE TABLE IF NOT EXISTS answers (key TEXT PRIMARY KEY, answer TEXT, saved REAL)")
+    cols = {r[1] for r in con.execute("PRAGMA table_info(answers)")}
+    if "core" not in cols:
+        con.execute("ALTER TABLE answers ADD COLUMN core TEXT")
+    con.execute("CREATE TABLE IF NOT EXISTS asked (core TEXT PRIMARY KEY, question TEXT, lang TEXT, times INTEGER, "
+                "last REAL, answer TEXT)")
     return con
 
 
@@ -203,6 +352,15 @@ def cache_get(text, lang):
         with _cache_lock:
             con = _cache_con()
             row = con.execute("SELECT answer, saved FROM answers WHERE key=?", (f"{lang}|{_norm(text)}",)).fetchone()
+            if not row:                                # same question, other words around it ("...คะ", "...หน่อย")
+                core = _core(text)
+                since = time.time() - CACHE_DAYS * 86400
+                rows = con.execute("SELECT core, answer, saved FROM answers WHERE key LIKE ? AND saved>? "
+                                   "ORDER BY saved DESC LIMIT 2000", (f"{lang}|%", since)).fetchall()
+                best = max(((difflib.SequenceMatcher(None, core, c or "").ratio(), a, t) for c, a, t in rows),
+                           default=(0, None, 0))
+                if best[0] >= 0.9:
+                    row = best[1:]
             con.close()
     except sqlite3.Error:
         return None
@@ -217,7 +375,8 @@ def cache_put(text, lang, answer):
     try:
         with _cache_lock:
             con = _cache_con()
-            con.execute("INSERT OR REPLACE INTO answers VALUES (?,?,?)", (f"{lang}|{_norm(text)}", answer, time.time()))
+            con.execute("INSERT OR REPLACE INTO answers (key, answer, saved, core) VALUES (?,?,?,?)",
+                        (f"{lang}|{_norm(text)}", answer, time.time(), _core(text)))
             con.commit()
             con.close()
     except sqlite3.Error as e:
@@ -237,9 +396,80 @@ def cache_clear():
         return 0
 
 
+# ---------------------------------------------------------------- learning: what still needed the AI
+def log_ai_question(text, lang, answer):
+    """Remember plain questions the AI had to answer, so an admin can turn the common ones into Vicky Base."""
+    core = _core(text)
+    if not (4 <= len(core) <= 300) or re.search(r"\w+-\w+-\w+", core):
+        return
+    keep = answer if cacheable(text) else None
+    try:
+        with _cache_lock:
+            con = _cache_con()
+            con.execute("INSERT INTO asked VALUES (?,?,?,1,?,?) ON CONFLICT(core) DO UPDATE SET times=times+1, "
+                        "last=excluded.last, question=excluded.question, answer=COALESCE(excluded.answer, answer)",
+                        (core, text.strip()[:300], lang, time.time(), keep))
+            con.commit()
+            con.close()
+    except sqlite3.Error as e:
+        log.warning("Learning log: %s", e)
+
+
+def _top_asked(limit=10):
+    with _cache_lock:
+        con = _cache_con()
+        rows = con.execute("SELECT core, question, times, answer FROM asked ORDER BY times DESC, last DESC LIMIT ?",
+                           (limit,)).fetchall()
+        con.close()
+    return rows
+
+
+def learn_text():
+    """/learn: the questions that went to the AI most often."""
+    try:
+        rows = _top_asked()
+    except sqlite3.Error as e:
+        return f"อ่านข้อมูลไม่ได้ค่ะ ({e})"
+    if not rows:
+        return "ยังไม่มีคำถามที่ต้องใช้ AI ค่ะ"
+    lines = ["คำถามที่ยังต้องใช้ AI บ่อยที่สุด:"]
+    for i, (_, q, times, answer) in enumerate(rows, 1):
+        lines.append(f"{i}. ({times} ครั้ง) {q[:80]}" + ("" if answer else " [ไม่มีคำตอบที่เก็บได้]"))
+    lines.append("/keep 1 = เก็บคำตอบ AI ข้อ 1 ไว้ตอบเองถาวร | หรือสอนเอง: /teach คำถาม = คำตอบ")
+    return "\n".join(lines)
+
+
+def keep(text):
+    """/keep N: the AI answer to question N in /learn becomes a permanent Vicky Base answer."""
+    m = re.search(r"(\d+)", text)
+    if not m:
+        return "พิมพ์ /keep ตามด้วยเลขข้อจาก /learn ค่ะ เช่น /keep 1"
+    try:
+        rows = _top_asked()
+    except sqlite3.Error as e:
+        return f"อ่านข้อมูลไม่ได้ค่ะ ({e})"
+    i = int(m.group(1))
+    if not 1 <= i <= len(rows):
+        return f"ไม่มีข้อ {i} ค่ะ ดูรายการด้วย /learn"
+    core, question, _, answer = rows[i - 1]
+    if not answer:
+        return ("ข้อนี้ไม่มีคำตอบที่เก็บได้ค่ะ (คำตอบขึ้นกับไฟล์/ข้อมูลตอนนั้น) สอนเองได้ด้วย "
+                f"/teach {question[:60]} = คำตอบ")
+    reply = teach(f"/teach {question} = {answer}")
+    try:
+        with _cache_lock:
+            con = _cache_con()
+            con.execute("DELETE FROM asked WHERE core=?", (core,))
+            con.commit()
+            con.close()
+    except sqlite3.Error:
+        pass
+    return reply
+
+
 # ---------------------------------------------------------------- 4. who answered
 STATS = Counter()
-STAT_NAMES = {"faq": "Q&A ในเครื่อง", "bim": "นับจาก BIM", "codes": "ตรวจ index codes", "asset": "Asset Type",
+STAT_NAMES = {"talk": "ทักทาย", "explain": "อธิบายรหัส", "faq": "Q&A ในเครื่อง", "bim": "นับจาก BIM", "codes": "ตรวจ index codes", "asset": "Asset Type",
               "cache": "คำตอบที่จำไว้", "ai": "AI (API)"}
 
 

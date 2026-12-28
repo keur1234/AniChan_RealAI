@@ -17,3 +17,4 @@ dist/
 admin_jobs.json
 bms_asset_types.txt
 vicky_cache.db
+vicky_faq.json
