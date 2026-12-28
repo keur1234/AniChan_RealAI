@@ -1522,7 +1522,12 @@ def ask_ani(event, chat_id, user_id, user_parts, history_text, mention_user_id=N
             remember(chat_id, history_text, reply)
         except genai_errors.APIError as e:
             log.error("AI call failed (Gemini): %s %s", e.code, e.message)
-            if e.code == 429:
+            if e.code == 402:
+                log.error("Gemini credits are used up: the API key's project has billing on. Top up in AI Studio, "
+                          "or use a key from a project without billing (free tier) in GEMINI_API_KEY")
+                reply = tr(user_id, "ขออภัยค่ะ เครดิต AI (Gemini) หมดแล้ว แจ้งผู้ดูแลให้เติมเครดิตหรือเปลี่ยน API key ค่ะ",
+                           "Sorry, the AI (Gemini) credits are used up. Please ask the administrator to top up or change the key.")
+            elif e.code == 429:
                 reply = tr(user_id, "ขออภัยค่ะ ขณะนี้หนูใช้งานเกินโควตาแล้ว กรุณาลองใหม่อีกครั้งภายหลังค่ะ",
                            "Sorry, I've reached my usage quota. Please try again later.")
             else:
